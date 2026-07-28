@@ -28,8 +28,18 @@ function apiRoute(env) {
         process.env.ANTHROPIC_API_KEY =
           process.env.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY;
         await handler(
-          { method: "POST", body },
           {
+            method: "POST",
+            body,
+            // Forwarded so the rate limiter can identify the caller in dev.
+            headers: req.headers,
+            socket: req.socket,
+          },
+          {
+            setHeader(name, value) {
+              res.setHeader(name, value);
+              return this;
+            },
             status(code) {
               res.statusCode = code;
               return this;

@@ -43,7 +43,9 @@ For Netlify, move `api/claude.js` to `netlify/functions/claude.js` and redirect 
 
 The browser never holds the Anthropic key. The frontend posts a Messages API payload to `/api/claude`; that function attaches `x-api-key` from the environment and forwards it upstream. It also rejects non-POST requests, restricts the model to an allowlist, and caps `max_tokens`, so a scraped endpoint can't be turned into a general-purpose proxy.
 
-Before putting this in front of real users, add rate limiting per IP or session, and an origin check.
+It also rate limits per client IP — a sliding window of 10 requests per minute, keyed off `x-forwarded-for`, returning `429` with a `Retry-After` header. The counters live in the function's memory, so they reset on cold start and are not shared between concurrent instances: this blunts casual abuse but is not a hard guarantee. For a real ceiling, move the counters to a shared store (Vercel KV / Upstash Redis) and tune `RATE_LIMIT_MAX_REQUESTS` in `api/claude.js`.
+
+Before putting this in front of real users, add an origin check as well.
 
 ## Layout
 
