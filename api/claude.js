@@ -161,6 +161,21 @@ function toAnthropicResponse(data) {
 /* ------------------------------- handler ------------------------------- */
 
 export default async function handler(req, res) {
+  // TEMPORARY: enumerate models this key can address. Removed after pinning.
+  if (req.method === "GET") {
+    const k = process.env.GEMINI_API_KEY;
+    if (!k) return res.status(500).json({ error: "GEMINI_API_KEY is not set" });
+    const r = await fetch(`${GEMINI_ENDPOINT}?pageSize=200`, {
+      headers: { "x-goog-api-key": k },
+    });
+    const d = await r.json();
+    return res.status(r.status).json({
+      models: (d.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+        .map((m) => m.name),
+    });
+  }
+
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
