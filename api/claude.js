@@ -1,20 +1,25 @@
 /**
  * POST /api/claude
  *
- * The browser never sees the Anthropic key. The frontend posts a Messages API
- * payload here; this function attaches credentials and forwards it.
+ * Provider adapter. The browser never sees the model key.
+ *
+ * The frontend speaks the Anthropic Messages shape ({system, messages,
+ * max_tokens} in, {content:[{type:"text"}]} out). This function translates
+ * that to and from the Google Gemini generateContent API, so swapping the
+ * provider never reaches src/App.jsx.
  *
  * Runs as a Vercel/Netlify serverless function in production and as Vite
  * middleware in development (see vite.config.js).
  */
 
 const ALLOWED_MODELS = new Set([
-  "claude-sonnet-4-6",
-  "claude-opus-4-6",
-  "claude-haiku-4-5-20251001",
+  "gemini-2.0-flash",
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
+  "gemini-1.5-flash",
 ]);
 
-const MAX_TOKENS_CAP = 1500;
+const MAX_TOKENS_CAP = 2048;
 
 /* ---------------------------- rate limiting ---------------------------- */
 
@@ -85,6 +90,74 @@ function checkRateLimit(ip, now = Date.now()) {
   return { allowed: true };
 }
 
+/* --------------------- Anthropic <-> Gemini translation --------------------- */
+
+const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
+
+/**
+ * Anthropic message content is either a plain string or an array of blocks.
+ * Gemini wants a flat parts[] array.
+ */
+function toGeminiParts(content) {
+  if (typeof content === "string") return [{ text: content }];
+  if (!Array.isArray(content)) return [];
+
+  const parts = [];
+  for (const block of content) {
+    if (block?.type === "text" && typeof block.text === "string") {
+      parts.push({ text: block.text });
+    } else if (block?.type === "image" && block.source?.type === "base64") {
+      parts.push({
+        inlineData: {
+          mimeType: block.source.media_type,
+          data: block.source.data,
+        },
+      });
+    }
+  }
+  return parts;
+}
+
+function toGeminiRequest({ system, messages, max_tokens }) {
+  const body = {
+    contents: messages.map((m) => ({
+      // Anthropic calls it "assistant"; Gemini calls it "model".
+      role: m.role === "assistant" ? "model" : "user",
+      parts: toGeminiParts(m.content),
+    })),
+    generationConfig: {
+      maxOutputTokens: Math.min(max_tokens || 1000, MAX_TOKENS_CAP),
+      // Every caller in the app parses the reply with JSON.parse, so ask
+      // Gemini to guarantee valid JSON rather than relying on the prompt.
+      responseMimeType: "application/json",
+    },
+  };
+
+  if (typeof system === "string" && system.trim()) {
+    body.systemInstruction = { parts: [{ text: system }] };
+  }
+
+  return body;
+}
+
+/** Rebuild Gemini's reply as the Anthropic content-block shape App.jsx expects. */
+function toAnthropicResponse(data) {
+  const candidate = data?.candidates?.[0];
+  const text = (candidate?.content?.parts || [])
+    .map((p) => (typeof p.text === "string" ? p.text : ""))
+    .filter(Boolean)
+    .join("");
+
+  if (!text) {
+    // Safety block, empty candidate, or output truncated before any text.
+    const reason =
+      data?.promptFeedback?.blockReason || candidate?.finishReason || "unknown";
+    return { error: `Model returned no content (${reason})` };
+  }
+
+  return { content: [{ type: "text", text }] };
+}
+
 /* ------------------------------- handler ------------------------------- */
 
 export default async function handler(req, res) {
@@ -100,11 +173,11 @@ export default async function handler(req, res) {
     });
   }
 
-  const key = process.env.ANTHROPIC_API_KEY;
+  const key = process.env.GEMINI_API_KEY;
   if (!key) {
     return res.status(500).json({
       error:
-        "ANTHROPIC_API_KEY is not set. Copy .env.example to .env and add your key.",
+        "GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.",
     });
   }
 
@@ -118,23 +191,26 @@ export default async function handler(req, res) {
   }
 
   try {
-    const upstream = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": key,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model,
-        system,
-        messages,
-        max_tokens: Math.min(max_tokens || 1000, MAX_TOKENS_CAP),
-      }),
-    });
+    const upstream = await fetch(
+      `${GEMINI_ENDPOINT}/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": key,
+        },
+        body: JSON.stringify(toGeminiRequest({ system, messages, max_tokens })),
+      }
+    );
 
     const data = await upstream.json();
-    return res.status(upstream.status).json(data);
+
+    if (!upstream.ok) {
+      // Gemini errors are {error:{message}}, which the frontend already reads.
+      return res.status(upstream.status).json(data);
+    }
+
+    return res.status(200).json(toAnthropicResponse(data));
   } catch (err) {
     return res.status(502).json({ error: "Upstream request failed" });
   }

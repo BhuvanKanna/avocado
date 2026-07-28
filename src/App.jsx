@@ -27,7 +27,7 @@ import {
 /*  Avocado Health AI — conversational intake, living chart, care nav   */
 /* ------------------------------------------------------------------ */
 
-const MODEL = "claude-sonnet-4-6";
+const MODEL = "gemini-2.0-flash";
 const API_URL = "/api/claude";
 
 const SAMPLE_INSURANCE = {

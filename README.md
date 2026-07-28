@@ -10,7 +10,7 @@ A patient talks to an AI assistant in plain language. Clinically meaningful even
 
 ## Running it
 
-You need Node 18 or newer and an Anthropic API key.
+You need Node 18 or newer and a Google Gemini API key ([get one here](https://aistudio.google.com/apikey) — there's a free tier).
 
 ```bash
 npm install
@@ -33,7 +33,7 @@ The repo is shaped for Vercel, which picks up `api/claude.js` as a serverless fu
 
 ```bash
 vercel
-vercel env add ANTHROPIC_API_KEY
+vercel env add GEMINI_API_KEY
 vercel --prod
 ```
 
@@ -41,7 +41,9 @@ For Netlify, move `api/claude.js` to `netlify/functions/claude.js` and redirect 
 
 ## How the key is protected
 
-The browser never holds the Anthropic key. The frontend posts a Messages API payload to `/api/claude`; that function attaches `x-api-key` from the environment and forwards it upstream. It also rejects non-POST requests, restricts the model to an allowlist, and caps `max_tokens`, so a scraped endpoint can't be turned into a general-purpose proxy.
+The browser never holds the model key. The frontend speaks the Anthropic Messages shape; `api/claude.js` is a provider adapter that translates those requests to Google's Gemini `generateContent` API, attaches `x-goog-api-key` from the environment, and translates the reply back into content blocks. Keeping the adapter at the boundary means switching providers never reaches `src/App.jsx` — only the allowlist and the translation functions change.
+
+It also rejects non-POST requests, restricts the model to an allowlist, and caps `max_tokens`, so a scraped endpoint can't be turned into a general-purpose proxy. Because every caller parses the reply with `JSON.parse`, the adapter sets `responseMimeType: "application/json"` so Gemini guarantees valid JSON rather than the prompt merely asking for it.
 
 It also rate limits per client IP — a sliding window of 10 requests per minute, keyed off `x-forwarded-for`, returning `429` with a `Retry-After` header. The counters live in the function's memory, so they reset on cold start and are not shared between concurrent instances: this blunts casual abuse but is not a hard guarantee. For a real ceiling, move the counters to a shared store (Vercel KV / Upstash Redis) and tune `RATE_LIMIT_MAX_REQUESTS` in `api/claude.js`.
 
